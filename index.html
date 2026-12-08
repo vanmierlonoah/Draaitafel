@@ -1,0 +1,615 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nu op de draaitafel</title>
+<!--
+  NU OP DE DRAAITAFEL — toont wat je live op Spotify afspeelt als draaiende plaat.
+
+  Installatie (eenmalig):
+  1. Zet dit bestand als index.html in een GitHub-repository en zet GitHub Pages aan
+     (Settings → Pages → Branch: main / root).
+  2. Ga naar https://developer.spotify.com/dashboard → Create app.
+     - Redirect URI: het exacte adres van je GitHub Pages-site, bv. https://jouwnaam.github.io/draaitafel/
+     - API: vink "Web API" aan.
+  3. Kopieer de Client ID en plak die hieronder bij clientId (of plak hem op de site zelf bij "Verbinden").
+  Let op: Spotify vereist Premium voor ontwikkelaarsapps.
+-->
+<style>
+  :root {
+    --bg: #0d0d0f;
+    --ink: #f4efe6;
+    --muted: #a39d93;
+    --accent: #e8b04a;
+    --plinth-1: #3a2a1e;
+    --plinth-2: #24190f;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; }
+  body {
+    background: var(--bg);
+    color: var(--ink);
+    font-family: "Avenir Next", "Segoe UI", system-ui, -apple-system, sans-serif;
+    overflow-x: hidden;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* Achtergrond: vervaagde albumhoes */
+  .backdrop {
+    position: fixed; inset: -10%;
+    background-size: cover; background-position: center;
+    filter: blur(60px) saturate(1.3);
+    opacity: .45;
+    transition: background-image .8s ease, opacity .8s ease;
+    z-index: 0;
+  }
+  .backdrop::after {
+    content: ""; position: absolute; inset: 0;
+    background: radial-gradient(ellipse at center, rgba(13,13,15,.35), rgba(13,13,15,.92) 75%);
+  }
+
+  .wrap {
+    position: relative; z-index: 1;
+    min-height: 100%;
+    display: flex; flex-direction: column; align-items: center;
+    padding: 24px 20px 40px;
+    gap: 28px;
+  }
+
+  header {
+    width: min(620px, 100%);
+    display: flex; justify-content: space-between; align-items: center;
+    font-size: 13px; letter-spacing: .14em; text-transform: uppercase; color: var(--muted);
+  }
+  header .brand { display: flex; align-items: center; gap: 10px; }
+  header .dot { width: 8px; height: 8px; border-radius: 50%; background: #555; transition: background .3s; }
+  header .dot.live { background: #1ed760; box-shadow: 0 0 10px #1ed760; }
+  .hbtns { display: flex; gap: 8px; }
+  .pill {
+    border: 1px solid rgba(244,239,230,.25); background: rgba(0,0,0,.25);
+    color: var(--ink); font: inherit; font-size: 12px; letter-spacing: .1em;
+    padding: 8px 14px; border-radius: 999px; cursor: pointer;
+    transition: background .2s, border-color .2s;
+  }
+  .pill:hover { background: rgba(244,239,230,.1); border-color: rgba(244,239,230,.5); }
+
+  /* Draaitafel */
+  .deck {
+    position: relative;
+    width: min(620px, 100%);
+    aspect-ratio: 1.25 / 1;
+    border-radius: 22px;
+    background:
+      repeating-linear-gradient(92deg, rgba(255,255,255,.025) 0 2px, transparent 2px 7px),
+      linear-gradient(160deg, var(--plinth-1), var(--plinth-2));
+    box-shadow:
+      0 40px 80px rgba(0,0,0,.6),
+      inset 0 1px 0 rgba(255,255,255,.12),
+      inset 0 -3px 0 rgba(0,0,0,.4);
+  }
+  .platter {
+    position: absolute; left: 3.5%; top: 4.375%;
+    width: 73%; aspect-ratio: 1; border-radius: 50%;
+    background: radial-gradient(circle, #2b2b2b 60%, #1a1a1a 61%, #3b3b3b 69%, #151515 70%);
+    box-shadow: 0 8px 24px rgba(0,0,0,.6);
+  }
+  .record, .sheen {
+    position: absolute; left: 5%; top: 6.25%;
+    width: 70%; aspect-ratio: 1; border-radius: 50%;
+  }
+  .record {
+    background:
+      radial-gradient(circle, transparent 34%, rgba(255,255,255,.05) 34.4%, transparent 35%),
+      radial-gradient(circle, transparent 96%, rgba(255,255,255,.08) 97%, #000 99%),
+      repeating-radial-gradient(circle, #0c0c0c 0 1.2px, #191919 1.2px 2.6px);
+    box-shadow: 0 2px 6px rgba(0,0,0,.8);
+    animation: spin 1.8s linear infinite;   /* 33⅓ toeren */
+    animation-play-state: paused;
+  }
+  .record.playing { animation-play-state: running; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  .label {
+    position: absolute; inset: 32%;
+    border-radius: 50%;
+    background-size: cover; background-position: center;
+    box-shadow: 0 0 0 2px rgba(0,0,0,.5);
+  }
+  .label.empty {
+    background:
+      radial-gradient(circle, transparent 30%, rgba(0,0,0,.15) 31%, transparent 32%),
+      radial-gradient(circle at 50% 50%, #e8b04a, #b5652b);
+  }
+  .label::after {           /* spilgat */
+    content: ""; position: absolute; left: 50%; top: 50%;
+    width: 7%; height: 7%; transform: translate(-50%, -50%);
+    border-radius: 50%;
+    background: radial-gradient(circle, #ddd, #888);
+    box-shadow: 0 0 2px rgba(0,0,0,.8);
+  }
+  .sheen {                  /* lichtreflectie draait niet mee */
+    pointer-events: none;
+    background: conic-gradient(from 30deg,
+      transparent 0deg, rgba(255,255,255,.07) 25deg, transparent 55deg,
+      transparent 180deg, rgba(255,255,255,.06) 205deg, transparent 235deg, transparent 360deg);
+    -webkit-mask: radial-gradient(circle, transparent 32%, #000 33%);
+            mask: radial-gradient(circle, transparent 32%, #000 33%);
+  }
+
+  .arm-svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+  .arm {
+    transform-box: view-box;
+    transform-origin: 440px 60px;
+    transform: rotate(2deg);
+    transition: transform 1.2s cubic-bezier(.4,.1,.2,1);
+  }
+  .arm.on { transition: transform .9s linear; }
+
+  .knob {
+    position: absolute; right: 6%; bottom: 8%;
+    width: 9%; aspect-ratio: 1; border-radius: 50%;
+    background: radial-gradient(circle at 35% 30%, #777, #222 70%);
+    box-shadow: 0 3px 6px rgba(0,0,0,.6);
+  }
+  .led {
+    position: absolute; right: 18%; bottom: 11.5%;
+    width: 1.4%; aspect-ratio: 1; border-radius: 50%;
+    background: #400; transition: background .3s, box-shadow .3s;
+  }
+  .led.on { background: #ff3b30; box-shadow: 0 0 8px #ff3b30; }
+
+  /* Info */
+  .info { width: min(620px, 100%); text-align: center; }
+  .title {
+    font-family: "Iowan Old Style", "Palatino Linotype", Georgia, serif;
+    font-size: clamp(24px, 4.4vw, 36px); font-weight: 600; line-height: 1.15;
+    margin-bottom: 6px;
+  }
+  .artist { font-size: 17px; color: var(--ink); opacity: .85; }
+  .album { font-size: 14px; color: var(--muted); margin-top: 4px; font-style: italic; }
+
+  .progress { margin: 22px auto 0; width: min(460px, 100%); }
+  .bar { height: 4px; border-radius: 2px; background: rgba(244,239,230,.15); overflow: hidden; }
+  .bar > div { height: 100%; width: 0; background: var(--accent); }
+  .times { display: flex; justify-content: space-between; margin-top: 8px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+
+  .controls { display: flex; justify-content: center; align-items: center; gap: 22px; margin-top: 18px; }
+  .ctrl {
+    background: none; border: none; color: var(--ink); cursor: pointer;
+    width: 44px; height: 44px; display: grid; place-items: center; border-radius: 50%;
+    transition: background .2s, transform .1s;
+  }
+  .ctrl:hover { background: rgba(244,239,230,.08); }
+  .ctrl:active { transform: scale(.94); }
+  .ctrl.main { width: 62px; height: 62px; background: var(--ink); color: #111; }
+  .ctrl.main:hover { background: #fff; }
+  .ctrl svg { width: 22px; height: 22px; fill: currentColor; }
+  .ctrl.main svg { width: 26px; height: 26px; }
+
+  .device { margin-top: 16px; font-size: 12px; color: var(--muted); letter-spacing: .06em; min-height: 16px; }
+
+  /* Instellingenvenster */
+  .modal {
+    position: fixed; inset: 0; z-index: 10;
+    background: rgba(0,0,0,.7); display: none; align-items: center; justify-content: center; padding: 20px;
+  }
+  .modal.show { display: flex; }
+  .card {
+    background: #19181b; border: 1px solid rgba(255,255,255,.1); border-radius: 16px;
+    width: min(480px, 100%); padding: 26px;
+  }
+  .card h2 { font-family: Georgia, serif; font-weight: 600; font-size: 22px; margin-bottom: 12px; }
+  .card p, .card li { font-size: 14px; line-height: 1.55; color: #cfc9bf; }
+  .card ol { padding-left: 20px; margin: 10px 0 16px; }
+  .card code {
+    display: block; margin: 6px 0; padding: 8px 10px; background: #0e0e10; border-radius: 8px;
+    font-size: 12px; word-break: break-all; color: var(--accent);
+  }
+  .card input {
+    width: 100%; padding: 11px 12px; border-radius: 8px; border: 1px solid rgba(255,255,255,.2);
+    background: #0e0e10; color: var(--ink); font: inherit; font-size: 14px; margin: 6px 0 16px;
+  }
+  .card .row { display: flex; gap: 10px; justify-content: flex-end; }
+  .btn {
+    padding: 10px 18px; border-radius: 999px; border: none; cursor: pointer; font: inherit; font-size: 14px; font-weight: 600;
+  }
+  .btn.primary { background: #1ed760; color: #000; }
+  .btn.ghost { background: transparent; color: var(--ink); border: 1px solid rgba(255,255,255,.25); }
+
+  .toast {
+    position: fixed; left: 50%; bottom: 24px; transform: translate(-50%, 20px);
+    background: #222; color: var(--ink); border: 1px solid rgba(255,255,255,.15);
+    padding: 12px 18px; border-radius: 10px; font-size: 14px;
+    opacity: 0; pointer-events: none; transition: opacity .3s, transform .3s; z-index: 20;
+    max-width: calc(100% - 40px); text-align: center;
+  }
+  .toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+  @media (prefers-reduced-motion: reduce) {
+    .record { animation: none; }
+    .arm, .arm.on { transition: none; }
+  }
+</style>
+</head>
+<body>
+<div class="backdrop" id="backdrop"></div>
+
+<div class="wrap">
+  <header>
+    <div class="brand"><span class="dot" id="liveDot"></span><span id="modeLabel">Demo</span></div>
+    <div class="hbtns">
+      <button class="pill" id="fsBtn" title="Volledig scherm">⛶</button>
+      <button class="pill" id="authBtn">Verbinden met Spotify</button>
+    </div>
+  </header>
+
+  <div class="deck" id="deck">
+    <div class="platter"></div>
+    <div class="record" id="record"><div class="label empty" id="label"></div></div>
+    <div class="sheen"></div>
+
+    <svg class="arm-svg" viewBox="0 0 500 400" aria-hidden="true">
+      <!-- armsteun -->
+      <circle cx="440" cy="330" r="7" fill="#1a1a1a" stroke="#555" stroke-width="2"/>
+      <!-- voet -->
+      <circle cx="440" cy="60" r="30" fill="#1b1b1b" stroke="#3a3a3a" stroke-width="2"/>
+      <circle cx="440" cy="60" r="20" fill="url(#metal)"/>
+      <g class="arm" id="arm">
+        <rect x="430" y="12" width="20" height="30" rx="4" fill="url(#metal)" stroke="#222"/>
+        <line x1="440" y1="40" x2="440" y2="300" stroke="url(#metalH)" stroke-width="6" stroke-linecap="round"/>
+        <line x1="440" y1="300" x2="432" y2="318" stroke="url(#metalH)" stroke-width="6" stroke-linecap="round"/>
+        <rect x="420" y="314" width="22" height="26" rx="3" fill="#2a2a2a" stroke="#555" transform="rotate(22 431 327)"/>
+        <circle cx="440" cy="60" r="9" fill="#888" stroke="#333"/>
+      </g>
+      <defs>
+        <linearGradient id="metal" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stop-color="#e6e6e6"/><stop offset=".5" stop-color="#8a8a8a"/><stop offset="1" stop-color="#cfcfcf"/>
+        </linearGradient>
+        <linearGradient id="metalH" gradientUnits="userSpaceOnUse" x1="436" y1="0" x2="444" y2="0">
+          <stop offset="0" stop-color="#777"/><stop offset=".5" stop-color="#eee"/><stop offset="1" stop-color="#888"/>
+        </linearGradient>
+      </defs>
+    </svg>
+
+    <div class="led" id="led"></div>
+    <div class="knob"></div>
+  </div>
+
+  <div class="info">
+    <div class="title" id="title">Nog niets op de draaitafel</div>
+    <div class="artist" id="artist">Verbind met Spotify om je live muziek te tonen</div>
+    <div class="album" id="album"></div>
+
+    <div class="progress">
+      <div class="bar"><div id="barFill"></div></div>
+      <div class="times"><span id="tNow">0:00</span><span id="tDur">0:00</span></div>
+    </div>
+
+    <div class="controls">
+      <button class="ctrl" id="prevBtn" aria-label="Vorige"><svg viewBox="0 0 24 24"><path d="M6 5h2v14H6zM20 5v14L9 12z"/></svg></button>
+      <button class="ctrl main" id="playBtn" aria-label="Afspelen/pauzeren">
+        <svg viewBox="0 0 24 24" id="playIcon"><path d="M7 4v16l13-8z"/></svg>
+      </button>
+      <button class="ctrl" id="nextBtn" aria-label="Volgende"><svg viewBox="0 0 24 24"><path d="M16 5h2v14h-2zM4 5v14l11-7z"/></svg></button>
+    </div>
+    <div class="device" id="device"></div>
+  </div>
+</div>
+
+<div class="modal" id="setup">
+  <div class="card">
+    <h2>Verbinden met Spotify</h2>
+    <p>Eenmalig instellen:</p>
+    <ol>
+      <li>Open <a href="https://developer.spotify.com/dashboard" target="_blank" rel="noopener" style="color:#1ed760">developer.spotify.com/dashboard</a> en kies <b>Create app</b>.</li>
+      <li>Vul als Redirect URI exact dit adres in:<code id="redirectShow"></code></li>
+      <li>Vink <b>Web API</b> aan, sla op en kopieer de <b>Client ID</b>.</li>
+    </ol>
+    <p>Client ID</p>
+    <input id="clientInput" placeholder="bv. 3f2a9c…" autocomplete="off" spellcheck="false">
+    <div class="row">
+      <button class="btn ghost" id="cancelSetup">Annuleren</button>
+      <button class="btn primary" id="saveSetup">Verbinden</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+/* ================== INSTELLINGEN ================== */
+const CONFIG = {
+  clientId: '',          // Plak hier je Spotify Client ID (of vul hem in op de site)
+  pollMs: 3000
+};
+/* ================================================== */
+
+const SCOPES = 'user-read-currently-playing user-read-playback-state user-modify-playback-state';
+const REDIRECT_URI = location.origin + location.pathname;
+const $ = id => document.getElementById(id);
+
+// --- veilige opslag ---
+const store = {
+  get(k) { try { return JSON.parse(localStorage.getItem('dt_' + k)); } catch { return null; } },
+  set(k, v) { try { localStorage.setItem('dt_' + k, JSON.stringify(v)); } catch {} },
+  del(k) { try { localStorage.removeItem('dt_' + k); } catch {} }
+};
+const clientId = () => CONFIG.clientId || store.get('clientId') || '';
+
+// --- UI-helpers ---
+let toastTimer;
+function toast(msg) {
+  const t = $('toast'); t.textContent = msg; t.classList.add('show');
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), 3800);
+}
+const fmt = ms => { const s = Math.max(0, Math.floor(ms / 1000)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
+
+// --- PKCE ---
+function randomString(len) {
+  const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+  const arr = crypto.getRandomValues(new Uint8Array(len));
+  return Array.from(arr, x => chars[x % chars.length]).join('');
+}
+async function challengeFrom(verifier) {
+  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier));
+  return btoa(String.fromCharCode(...new Uint8Array(hash))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+async function login() {
+  const verifier = randomString(64);
+  store.set('verifier', verifier);
+  const params = new URLSearchParams({
+    client_id: clientId(), response_type: 'code', redirect_uri: REDIRECT_URI,
+    scope: SCOPES, code_challenge_method: 'S256', code_challenge: await challengeFrom(verifier)
+  });
+  location.href = 'https://accounts.spotify.com/authorize?' + params;
+}
+function saveTokens(d) {
+  const prev = store.get('tokens') || {};
+  store.set('tokens', {
+    access: d.access_token,
+    refresh: d.refresh_token || prev.refresh,
+    expires: Date.now() + d.expires_in * 1000
+  });
+}
+async function tokenRequest(body) {
+  const r = await fetch('https://accounts.spotify.com/api/token', {
+    method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams(body)
+  });
+  if (!r.ok) throw new Error('token ' + r.status);
+  saveTokens(await r.json());
+}
+async function handleCallback() {
+  const q = new URLSearchParams(location.search);
+  if (q.get('error')) { toast('Spotify-login geannuleerd.'); history.replaceState({}, '', REDIRECT_URI); return; }
+  const code = q.get('code');
+  if (!code) return;
+  history.replaceState({}, '', REDIRECT_URI);
+  try {
+    await tokenRequest({
+      client_id: clientId(), grant_type: 'authorization_code', code,
+      redirect_uri: REDIRECT_URI, code_verifier: store.get('verifier')
+    });
+    store.del('verifier');
+  } catch (e) { toast('Inloggen mislukt. Controleer Client ID en Redirect URI.'); }
+}
+async function accessToken() {
+  const t = store.get('tokens');
+  if (!t) return null;
+  if (Date.now() > t.expires - 60000) {
+    try { await tokenRequest({ grant_type: 'refresh_token', refresh_token: t.refresh, client_id: clientId() }); }
+    catch { logout(); return null; }
+  }
+  return store.get('tokens').access;
+}
+function logout() { store.del('tokens'); location.reload(); }
+
+// --- API ---
+async function api(method, path, retry = true) {
+  const token = await accessToken();
+  if (!token) return null;
+  const r = await fetch('https://api.spotify.com/v1' + path, { method, headers: { Authorization: 'Bearer ' + token } });
+  if (r.status === 401 && retry) {
+    const t = store.get('tokens'); if (t) { t.expires = 0; store.set('tokens', t); }
+    return api(method, path, false);
+  }
+  if (r.status === 204) return null;
+  if (!r.ok) {
+    let reason = ''; try { reason = (await r.json()).error?.reason || ''; } catch {}
+    const err = new Error(r.status + ' ' + reason); err.status = r.status; err.reason = reason; throw err;
+  }
+  const text = await r.text();
+  return text ? JSON.parse(text) : null;
+}
+
+// --- Staat & weergave ---
+const state = {
+  live: false, playing: false, progress: 0, duration: 0, at: performance.now(),
+  trackId: null, art: null
+};
+const ARM_REST = 2, ARM_START = 25, ARM_END = 44;
+
+function setTrack({ id, title, artist, album, art, duration, device }) {
+  if (id !== state.trackId) {
+    state.trackId = id;
+    $('title').textContent = title;
+    $('artist').textContent = artist;
+    $('album').textContent = album || '';
+    const label = $('label');
+    if (art) {
+      label.classList.remove('empty');
+      label.style.backgroundImage = `url("${art}")`;
+      $('backdrop').style.backgroundImage = `url("${art}")`;
+    } else {
+      label.classList.add('empty');
+      label.style.backgroundImage = '';
+      $('backdrop').style.backgroundImage = '';
+    }
+    document.title = title + ' — ' + artist;
+  }
+  state.duration = duration;
+  $('tDur').textContent = fmt(duration);
+  $('device').textContent = device || '';
+}
+function setPlaying(p) {
+  state.playing = p;
+  $('record').classList.toggle('playing', p);
+  $('led').classList.toggle('on', p);
+  $('playIcon').innerHTML = p ? '<path d="M6 4h4v16H6zM14 4h4v16h-4z"/>' : '<path d="M7 4v16l13-8z"/>';
+}
+function clearTrack(msg) {
+  state.trackId = null; state.duration = 0; state.progress = 0;
+  setPlaying(false);
+  $('title').textContent = 'Nog niets op de draaitafel';
+  $('artist').textContent = msg;
+  $('album').textContent = ''; $('device').textContent = '';
+  $('label').classList.add('empty'); $('label').style.backgroundImage = '';
+  $('backdrop').style.backgroundImage = '';
+  $('tDur').textContent = '0:00';
+  document.title = 'Nu op de draaitafel';
+}
+
+function frame() {
+  const now = performance.now();
+  let pos = state.progress + (state.playing ? now - state.at : 0);
+  if (state.duration) pos = Math.min(pos, state.duration);
+  const frac = state.duration ? pos / state.duration : 0;
+  $('barFill').style.width = (frac * 100) + '%';
+  $('tNow').textContent = fmt(pos);
+  const arm = $('arm');
+  const onRecord = state.trackId && (state.playing || pos > 0);
+  arm.classList.toggle('on', !!onRecord && arm.dataset.placed === '1');
+  if (onRecord) {
+    arm.style.transform = `rotate(${ARM_START + (ARM_END - ARM_START) * frac}deg)`;
+    if (arm.dataset.placed !== '1') setTimeout(() => arm.dataset.placed = '1', 1200);
+  } else {
+    arm.dataset.placed = '0';
+    arm.style.transform = `rotate(${ARM_REST}deg)`;
+  }
+  // Demo: volgend nummer
+  if (!state.live && state.playing && state.duration && pos >= state.duration) demoNext(1);
+  requestAnimationFrame(frame);
+}
+
+// --- Live (Spotify) ---
+async function poll() {
+  try {
+    const d = await api('GET', '/me/player?additional_types=episode');
+    if (!d || !d.item) {
+      clearTrack('Start iets in Spotify, dan legt de pagina de plaat op.');
+    } else {
+      const it = d.item;
+      const isEp = it.type === 'episode';
+      setTrack({
+        id: it.id,
+        title: it.name,
+        artist: isEp ? (it.show?.name || '') : it.artists.map(a => a.name).join(', '),
+        album: isEp ? '' : it.album?.name,
+        art: (isEp ? it.images : it.album?.images)?.[0]?.url,
+        duration: it.duration_ms,
+        device: d.device ? 'Speelt op: ' + d.device.name : ''
+      });
+      state.progress = d.progress_ms || 0;
+      state.at = performance.now();
+      setPlaying(!!d.is_playing);
+    }
+  } catch (e) {
+    if (e.status === 429) toast('Even rustig: Spotify vraagt om minder verzoeken.');
+  }
+}
+async function control(action) {
+  if (!state.live) return demoControl(action);
+  const map = {
+    toggle: state.playing ? ['PUT', '/me/player/pause'] : ['PUT', '/me/player/play'],
+    next: ['POST', '/me/player/next'],
+    prev: ['POST', '/me/player/previous']
+  };
+  if (action === 'toggle') { // direct reageren
+    state.progress += state.playing ? performance.now() - state.at : 0;
+    state.at = performance.now();
+    setPlaying(!state.playing);
+  }
+  try {
+    await api(...map[action]);
+  } catch (e) {
+    if (e.reason === 'NO_ACTIVE_DEVICE' || e.status === 404) toast('Open eerst Spotify op een toestel (gsm, laptop, speaker).');
+    else if (e.reason === 'PREMIUM_REQUIRED' || e.status === 403) toast('Bediening vanaf de pagina vraagt Spotify Premium.');
+    else toast('Dat lukte niet: ' + e.message);
+  }
+  setTimeout(poll, 450);
+}
+
+// --- Demo ---
+const DEMO = [
+  { title: 'Midnight Groove', artist: 'Het Huisorkest', album: 'Draaitafel Sessies', duration: 42000 },
+  { title: 'Zondagochtend', artist: 'Lena & de Naalden', album: 'Kant B', duration: 38000 },
+  { title: 'Laatste Ronde', artist: 'The 33⅓', album: 'Vinyl Nachten', duration: 45000 }
+];
+let demoIdx = 0;
+function demoLoad(i) {
+  demoIdx = (i + DEMO.length) % DEMO.length;
+  const t = DEMO[demoIdx];
+  setTrack({ id: 'demo' + demoIdx, ...t, art: null, device: 'Demomodus — verbind met Spotify voor je eigen muziek' });
+  state.progress = 0; state.at = performance.now();
+}
+function demoNext(dir) { demoLoad(demoIdx + dir); setPlaying(true); }
+function demoControl(action) {
+  if (action === 'toggle') {
+    state.progress += state.playing ? performance.now() - state.at : 0;
+    state.at = performance.now();
+    setPlaying(!state.playing);
+  } else demoNext(action === 'next' ? 1 : -1);
+}
+
+// --- Instellingen ---
+function openSetup() {
+  $('redirectShow').textContent = REDIRECT_URI;
+  $('clientInput').value = clientId();
+  $('setup').classList.add('show');
+  $('clientInput').focus();
+}
+$('cancelSetup').onclick = () => $('setup').classList.remove('show');
+$('saveSetup').onclick = () => {
+  const v = $('clientInput').value.trim();
+  if (!v) return toast('Vul eerst je Client ID in.');
+  store.set('clientId', v);
+  login();
+};
+$('authBtn').onclick = () => state.live ? logout() : (clientId() ? login() : openSetup());
+$('authBtn').oncontextmenu = e => { e.preventDefault(); openSetup(); };
+
+$('playBtn').onclick = () => control('toggle');
+$('nextBtn').onclick = () => control('next');
+$('prevBtn').onclick = () => control('prev');
+$('fsBtn').onclick = () => {
+  try { document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen(); } catch {}
+};
+document.addEventListener('keydown', e => {
+  if (e.target.tagName === 'INPUT') return;
+  if (e.code === 'Space') { e.preventDefault(); control('toggle'); }
+  if (e.code === 'ArrowRight') control('next');
+  if (e.code === 'ArrowLeft') control('prev');
+});
+
+// --- Start ---
+(async function init() {
+  await handleCallback();
+  if (store.get('tokens') && clientId()) {
+    state.live = true;
+    $('modeLabel').textContent = 'Live';
+    $('liveDot').classList.add('live');
+    $('authBtn').textContent = 'Afmelden';
+    clearTrack('Even kijken wat je speelt…');
+    await poll();
+    setInterval(() => { if (!document.hidden) poll(); }, CONFIG.pollMs);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
+  } else {
+    demoLoad(0);
+    setTimeout(() => setPlaying(true), 600);
+  }
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
